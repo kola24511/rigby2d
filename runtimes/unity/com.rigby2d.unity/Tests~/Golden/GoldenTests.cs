@@ -447,6 +447,7 @@ static class GoldenTests
                 if (loaded) failures.Add($"{file}: {what} loaded");
             }
         }
+        CheckVertexReuse(failures);
         if (machines == 0) failures.Add("no machine golden files");
         if (failures.Count == 0)
         {
@@ -456,5 +457,40 @@ static class GoldenTests
         Console.WriteLine("FAIL:");
         foreach (var f in failures.Take(20)) Console.WriteLine("  " + f);
         return 1;
+    }
+
+    static void CheckVertexReuse(List<string> failures)
+    {
+        // Two triangles share one vertex. The other end of the diagonal has a UV seam.
+        const string json = @"{
+            'skeleton':{'spine':'4.3.0'},'bones':[{'name':'root'}],
+            'slots':[{'name':'mask','bone':'root','attachment':'mask'},
+                     {'name':'end','bone':'root','attachment':'box'}],
+            'skins':[{'name':'default','attachments':{
+                'mask':{'mask':{'type':'clipping','end':'end','vertexCount':3,
+                    'vertices':[-10,-10, 10,-10, 0,10]}},
+                'end':{'box':{'type':'mesh','vertices':[0,0, 1,0, 1,1, 0,1, 0,0],
+                    'uvs':[0,0, 1,0, 1,1, 0,1, 0.25,0],'triangles':[0,1,2, 4,2,3]}}
+            }}]}";
+        var sk = Skeletons.Load(System.Text.Encoding.UTF8.GetBytes(json.Replace('\'', '"')));
+        var pose = new SkeletonPose(sk);
+        new PlaybackState().Apply(sk, pose);
+        var lookup = new RegionLookup(sk, Atlas.Parse("test.png\nsize: 4,4\nbox\nbounds: 0,0,4,4\n"));
+        var builder = new MeshBuilder();
+        builder.Build(pose, lookup, Color4.White);
+        if (builder.VertexCount != 5 || !builder.Indices.Take(6).SequenceEqual(new[] { 0, 1, 2, 3, 2, 4 }))
+            failures.Add("clipping: reuse the shared vertex and keep the seam");
+        if (builder.Uvs[0] != 0 || builder.Uvs[6] != 0.25f)
+            failures.Add("clipping: the two UVs at the seam changed");
+
+        builder.Append(pose, lookup, Color4.White, pose.DrawOrder, pose.DrawOrder.Length, 1);
+        if (builder.VertexCount != 10 || builder.IndexCount != 12 || builder.Batches.Count != 2 ||
+            !builder.Indices.Skip(6).Take(6).SequenceEqual(new[] { 5, 6, 7, 8, 7, 9 }))
+            failures.Add("clipping: a second attachment must use its own vertices");
+
+        builder.Interleave = true;
+        builder.Build(pose, lookup, Color4.White);
+        if (builder.VertexCount != 5 || builder.IndexCount != 6 || builder.Indices[4] != 2)
+            failures.Add("clipping: interleaved output should use the same indices");
     }
 }

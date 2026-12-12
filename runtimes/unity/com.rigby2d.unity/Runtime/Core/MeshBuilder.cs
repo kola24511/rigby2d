@@ -258,13 +258,7 @@ namespace Rigby2D
                 clipT.Clear();
                 clipper.Clip(scratchP, scratchUv, triangles, triCount, clipP, clipUv, clipT);
                 if (clipT.Count == 0) return;
-                int cn = clipP.Count / 2;
-                if (clipPos.Length < clipP.Count) clipPos = new double[clipP.Count * 2];
-                if (clipUvF.Length < clipUv.Count) clipUvF = new float[clipUv.Count * 2];
-                if (clipTri.Length < clipT.Count) clipTri = new int[clipT.Count * 2];
-                for (int k = 0; k < clipP.Count; k++) clipPos[k] = clipP[k];
-                for (int k = 0; k < clipUv.Count; k++) clipUvF[k] = (float)clipUv[k];
-                for (int k = 0; k < clipT.Count; k++) clipTri[k] = clipT[k];
+                int cn = PackClipped();
                 Emit(entry.Page, blend, clipPos, clipUvF, cn, clipTri, clipT.Count, lr, lg, lb, la, dr, dg, db, da);
             }
             else Emit(entry.Page, blend, pos, uvs, n, triangles, triCount, lr, lg, lb, la, dr, dg, db, da);
@@ -273,6 +267,61 @@ namespace Rigby2D
         double[] clipPos = new double[0];
         float[] clipUvF = new float[0];
         int[] clipTri = new int[0];
+        int[] remap = Array.Empty<int>(), buckets = Array.Empty<int>();
+
+        // Clip emits a separate polygon for each intersection. Within one attachment the
+        // colors are constant, so equal positions and page UVs can share an output vertex.
+        int PackClipped()
+        {
+            int n = clipP.Count / 2;
+            if (clipPos.Length < clipP.Count) clipPos = new double[clipP.Count * 2];
+            if (clipUvF.Length < clipUv.Count) clipUvF = new float[clipUv.Count * 2];
+            if (clipTri.Length < clipT.Count) clipTri = new int[clipT.Count * 2];
+            if (remap.Length < n) remap = new int[n * 2];
+            int size = 8;
+            while (size < n) size *= 2;
+            if (buckets.Length < size) buckets = new int[size];
+            else Array.Clear(buckets, 0, size);
+
+            int count = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double x = clipP[2 * i], y = clipP[2 * i + 1];
+                float u = (float)clipUv[2 * i], v = (float)clipUv[2 * i + 1];
+                int hash = unchecked(x.GetHashCode() * 397 ^ y.GetHashCode());
+                int slot = (hash ^ (int)((uint)hash >> 16)) & (size - 1);
+                // Bound the search even for many UV seams at the same position.
+                // A miss only costs an extra vertex.
+                int index = -1;
+                for (int probe = 0; probe < 8; probe++)
+                {
+                    int candidate = buckets[slot] - 1;
+                    if (candidate < 0)
+                    {
+                        buckets[slot] = count + 1;
+                        break;
+                    }
+                    if (clipPos[2 * candidate] == x && clipPos[2 * candidate + 1] == y &&
+                        clipUvF[2 * candidate] == u && clipUvF[2 * candidate + 1] == v)
+                    {
+                        index = candidate;
+                        break;
+                    }
+                    slot = (slot + 1) & (size - 1);
+                }
+                if (index < 0)
+                {
+                    index = count++;
+                    clipPos[2 * index] = x;
+                    clipPos[2 * index + 1] = y;
+                    clipUvF[2 * index] = u;
+                    clipUvF[2 * index + 1] = v;
+                }
+                remap[i] = index;
+            }
+            for (int k = 0; k < clipT.Count; k++) clipTri[k] = remap[clipT[k]];
+            return count;
+        }
 
         void Corner(in Affine m, in RegionUv entry, double u, double v, double hw, double hh, Attachment att, int k)
         {
